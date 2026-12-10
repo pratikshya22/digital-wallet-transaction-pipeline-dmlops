@@ -1,0 +1,38 @@
+# =============================================================
+# Dockerfile.jupyter — Jupyter Notebook for Ad-hoc Analysis
+# =============================================================
+# Lightweight pip-based image (no conda) for Data Scientists /
+# Analysts to run ad-hoc SQL queries and exploration against the
+# MariaDB ColumnStore warehouse.
+# =============================================================
+FROM python:3.11-slim
+
+LABEL maintainer="Pratikshya Karki <23189637>"
+LABEL description="Jupyter Notebook for ad-hoc data analysis"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /notebooks
+
+RUN pip install --no-cache-dir \
+        jupyter \
+        notebook \
+        pandas \
+        numpy \
+        pyarrow \
+        matplotlib \
+        seaborn \
+        scikit-learn \
+        sqlalchemy \
+        pymysql
+
+COPY notebooks/ /notebooks/
+
+EXPOSE 8888
+
+CMD ["jupyter", "notebook", "--ip=0.0.0.0", "--port=8888", "--no-browser", \
+     "--allow-root", "--NotebookApp.token=mlops2024", \
+     "--NotebookApp.notebook_dir=/notebooks"]

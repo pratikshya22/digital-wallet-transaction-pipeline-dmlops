@@ -1,0 +1,37 @@
+# =============================================================
+# Dockerfile.pipeline — Airflow All-in-One (Webserver + Scheduler)
+# =============================================================
+FROM apache/airflow:2.9.2-python3.11
+
+USER root
+
+# System packages needed for MariaDB client and health checks
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        default-mysql-client \
+        curl \
+        dos2unix \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create pipeline working directories
+RUN mkdir -p /app/models /app/reports \
+    && chown -R airflow:0 /app \
+    && chmod -R g+rwX /app
+
+# Install Python dependencies globally
+COPY requirements.txt /tmp/requirements.txt
+USER airflow
+RUN pip install --no-cache-dir --timeout 180 --retries 8 -r /tmp/requirements.txt
+
+# Copy and fix entrypoint script (handles Windows CRLF line endings)
+USER root
+COPY scripts/airflow_entrypoint.sh /entrypoint.sh
+RUN dos2unix /entrypoint.sh && chmod +x /entrypoint.sh
+
+# Switch back to airflow user for runtime
+USER airflow
+
+ENV PYTHONPATH=/app
+ENV AIRFLOW_HOME=/opt/airflow
+
+ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]

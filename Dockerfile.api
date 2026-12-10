@@ -1,0 +1,32 @@
+# =============================================================
+# Dockerfile.api — FastAPI Model Serving
+# =============================================================
+# Lightweight image for the REST API that serves predictions.
+# Loads the serialised model from the shared /models volume.
+# =============================================================
+
+FROM python:3.11-slim
+
+LABEL maintainer="Pratikshya Karki <23189637>"
+LABEL description="FastAPI Model Serving for Digital Wallet Predictions"
+
+# System deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python deps
+COPY api/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir --timeout 180 --retries 8 -r requirements.txt
+
+# Copy API code
+COPY api/ /app/api/
+
+# Set PYTHONPATH
+ENV PYTHONPATH="/app:${PYTHONPATH}"
+
+EXPOSE 8000
+
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

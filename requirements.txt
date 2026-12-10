@@ -1,0 +1,43 @@
+# =============================================================
+# Pipeline Python dependencies
+# apache-airflow is pre-installed in the Dockerfile base image —
+# do NOT add it here to avoid version conflicts.
+# =============================================================
+
+# ── Data processing ───────────────────────────────────────
+pandas>=2.1.0,<3.0
+numpy>=1.26.0,<2.0
+pyarrow>=14.0.0,<18.0
+scipy>=1.11.0,<2.0
+
+# ── Database connectivity (MariaDB ColumnStore warehouse) ──
+sqlalchemy>=1.4.0,<2.0.0
+pymysql>=1.1.0,<2.0
+
+# ── Machine learning ──────────────────────────────────────
+scikit-learn>=1.4.0,<2.0
+xgboost>=2.0.0,<3.0
+joblib>=1.3.0,<2.0
+
+# ── Experiment tracking & registry ────────────────────────
+mlflow>=2.10.0,<3.0
+
+# ── Inter-stage data bus ──────────────────────────────────
+redis>=5.0.0,<6.0
+
+# ── Data validation ───────────────────────────────────────
+great-expectations>=0.18.15,<1.0
+# pyOpenSSL must be new enough for the cryptography pulled in by GE/botocore
+# (older pyOpenSSL references the removed cryptography binding lib.GEN_EMAIL).
+pyOpenSSL>=24.0.0
+
+# ── Drift monitoring (standalone — lifecycle-spanning) ─────
+evidently>=0.4.30,<0.5
+
+# ── Plotting (EDA + training artefacts) ───────────────────
+matplotlib>=3.8.0
+seaborn>=0.13.0
+
+# ── Utilities ─────────────────────────────────────────────
+python-dotenv>=1.0.0,<2.0
+requests>=2.31.0,<3.0

@@ -1,0 +1,8 @@
+[mysqld]
+# InnoDB is the default engine for transactional/lookup tables.
+# Analytical fact tables explicitly declare ENGINE=ColumnStore in DDL.
+default-storage-engine          = InnoDB
+character-set-server            = utf8mb4
+collation-server                = utf8mb4_unicode_ci
+max_allowed_packet              = 256M
+innodb_buffer_pool_size         = 256M

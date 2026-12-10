@@ -1,0 +1,28 @@
+# IDE and OS
+.git
+.gitignore
+.vscode
+.idea
+__pycache__
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+
+# PDF and text assignment docs (not needed in containers)
+*.pdf
+*.txt
+!requirements.txt
+
+# Reports output (generated at runtime)
+reports/
+
+# Virtual environments / local tooling (must NOT enter the build context)
+.venv
+.venv_test
+venv
+*.egg-info
+.tools/
+mlruns/
+*.Zone.Identifier
+*:Zone.Identifier

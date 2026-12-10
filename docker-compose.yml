@@ -1,0 +1,255 @@
+# =============================================================
+# docker-compose.yml — Digital Wallet MLOps Pipeline
+# =============================================================
+# Services
+#   mariadb        MariaDB ColumnStore — columnar OLAP data warehouse (star schema)
+#   mariadb-init   one-shot grants / database bootstrap
+#   redis          inter-stage data bus for the Airflow pipeline (Arrow IPC)
+#   mlflow         experiment tracking + model registry + artifact store
+#   airflow        all-in-one (scheduler + webserver) running the TRAINING DAG
+#   fastapi        model serving (loads champion model from the MLflow registry)
+#   jupyter        ad-hoc analysis notebooks against the ColumnStore warehouse
+#   monitor        STANDALONE, continuous Evidently AI drift monitoring
+#                  (lifecycle-spanning — intentionally NOT an Airflow DAG task)
+# =============================================================
+
+x-pipeline-env: &pipeline-env
+  AIRFLOW_DB_USER: ${AIRFLOW_DB_USER:?Set AIRFLOW_DB_USER in .env}
+  AIRFLOW_DB_PASS: ${AIRFLOW_DB_PASS:?Set AIRFLOW_DB_PASS in .env}
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:?Set AIRFLOW__CORE__FERNET_KEY in .env}
+  AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:?Set AIRFLOW__WEBSERVER__SECRET_KEY in .env}
+  AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "30"
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: ${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:?Set AIRFLOW__DATABASE__SQL_ALCHEMY_CONN in .env}
+  MARIADB_HOST: mariadb
+  MARIADB_PORT: "3306"
+  MARIADB_USER: ${MARIADB_USER:?Set MARIADB_USER in .env}
+  MARIADB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env}
+  MARIADB_DATABASE: ${MARIADB_DATABASE:-digital_wallet}
+  AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:?Set AIRFLOW_ADMIN_USER in .env}
+  AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+  AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:?Set AIRFLOW_ADMIN_EMAIL in .env}
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MLFLOW_EXPERIMENT_NAME: digital_wallet_transaction_status
+  REGISTERED_MODEL_NAME: digital_wallet_transaction_classifier
+  GIT_PYTHON_REFRESH: quiet
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  DATA_PATH: /app/digital_wallet_transactions.csv
+  MODEL_PATH: /app/models
+  REPORTS_DIR: /app/reports
+  EDA_PLOT_DIR: /app/reports/eda_plots
+  PYTHONPATH: /app
+
+services:
+  # ── MariaDB ColumnStore: columnar data warehouse ────────────────────
+  mariadb:
+    image: mariadb/columnstore:23.02.3
+    container_name: mariadb
+    shm_size: '512mb'
+    ports:
+      - "3307:3306"
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-digital_wallet}
+      MARIADB_USER: ${MARIADB_USER:?Set MARIADB_USER in .env}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env}
+      AIRFLOW_DB_USER: ${AIRFLOW_DB_USER:?Set AIRFLOW_DB_USER in .env}
+      AIRFLOW_DB_PASS: ${AIRFLOW_DB_PASS:?Set AIRFLOW_DB_PASS in .env}
+      CMAPI_KEY: ${CMAPI_KEY:?Set CMAPI_KEY in .env}
+    volumes:
+      - mariadb-data:/var/lib/mysql
+      - columnstore-data:/var/lib/columnstore
+      - ./columnstore-init.sh:/columnstore-init.sh:ro
+    entrypoint: ["/bin/bash", "/columnstore-init.sh"]
+    healthcheck:
+      # ColumnStore is healthy once it accepts queries on the columnar engine.
+      # (mcs-health is unreliable in this image, so we probe with a real query.)
+      test: ["CMD", "bash", "-c", "mariadb -uroot -p\"$${MARIADB_ROOT_PASSWORD}\" -e 'SELECT 1 FROM DUAL' >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 90s
+    restart: unless-stopped
+
+  mariadb-init:
+    image: mariadb/columnstore:23.02.3
+    container_name: mariadb-init
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    restart: on-failure
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env}
+    entrypoint:
+      - bash
+      - -c
+      - >-
+        until mariadb -h mariadb -uroot -p"$${MARIADB_ROOT_PASSWORD}" -e 'SELECT 1' > /dev/null 2>&1;
+        do echo 'retrying...' && sleep 3; done &&
+        echo 'MariaDB bootstrap completed.'
+
+  # ── Redis: inter-stage data bus ─────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: redis-bus
+    command: >
+      redis-server
+        --maxmemory 1gb
+        --maxmemory-policy allkeys-lru
+        --save ""
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ── MLflow: tracking + model registry + artifacts ───────────────────
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.13.0
+    container_name: mlflow-tracking
+    user: root
+    ports:
+      - "5000:5000"
+    command: >
+      mlflow server
+        --host 0.0.0.0
+        --port 5000
+        --backend-store-uri sqlite:////mlflow/mlflow.db
+        --default-artifact-root mlflow-artifacts:/artifacts
+        --artifacts-destination /mlflow/artifacts
+        --serve-artifacts
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── Airflow: orchestrates the TRAINING DAG only ─────────────────────
+  airflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.pipeline
+    image: dmlops-pipeline:latest
+    container_name: airflow-all-in-one
+    environment:
+      <<: *pipeline-env
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./pipeline:/app/pipeline
+      - ./digital_wallet_transactions.csv:/app/digital_wallet_transactions.csv:ro
+      - airflow-logs:/opt/airflow/logs
+      - model-store:/app/models
+      - reports-store:/app/reports
+    ports:
+      - "8080:8080"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      mariadb-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    restart: unless-stopped
+
+  # ── FastAPI: model serving ──────────────────────────────────────────
+  fastapi:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: dmlops-api:latest
+    container_name: fastapi-serving
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      REGISTERED_MODEL_NAME: digital_wallet_transaction_classifier
+      MODEL_ALIAS: champion
+      MODEL_PATH: /app/models
+      PYTHONPATH: /app
+    volumes:
+      - model-store:/app/models
+    ports:
+      - "8000:8000"
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # ── Jupyter: ad-hoc analysis on the ColumnStore warehouse ───────────
+  jupyter:
+    build:
+      context: .
+      dockerfile: Dockerfile.jupyter
+    image: dmlops-jupyter:latest
+    container_name: jupyter-analysis
+    environment:
+      MARIADB_HOST: mariadb
+      MARIADB_PORT: "3306"
+      MARIADB_USER: ${MARIADB_USER:?Set MARIADB_USER in .env}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-digital_wallet}
+    volumes:
+      - ./notebooks:/notebooks
+      - reports-store:/notebooks/reports
+    ports:
+      - "8888:8888"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── Monitor: STANDALONE continuous Evidently AI drift monitoring ────
+  #    Lifecycle-spanning — intentionally NOT an Airflow DAG task.
+  monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile.pipeline
+    image: dmlops-pipeline:latest
+    container_name: drift-monitor
+    environment:
+      <<: *pipeline-env
+    volumes:
+      - ./pipeline:/app/pipeline
+      - model-store:/app/models
+      - reports-store:/app/reports
+    working_dir: /app
+    entrypoint: ["python", "-m", "pipeline.monitor", "--loop", "--interval", "300"]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      airflow:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  mariadb-data:
+  columnstore-data:
+  redis-data:
+  mlflow-data:
+  airflow-logs:
+  model-store:
+  reports-store:
